@@ -13,7 +13,6 @@ const asList = (data) => (Array.isArray(data) ? data : data?.results ?? []);
 const emptyForm = {
   name: '',
   branch: '',
-  category: '',
   location: '',
   brand: '',
   model_number: '',
@@ -54,7 +53,8 @@ function formatApiError(err, fallback) {
 function Machines() {
   const [machines, setMachines] = useState([]);
   const [branches, setBranches] = useState([]);
-  const [categories, setCategories] = useState([]);
+  const [invoiceFile, setInvoiceFile] = useState(null);
+  const [existingInvoiceUrl, setExistingInvoiceUrl] = useState(null);
   const [maintenanceRecords, setMaintenanceRecords] = useState([]);
   const [openDialog, setOpenDialog] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -82,12 +82,8 @@ function Machines() {
 
   const fetchLookups = useCallback(async () => {
     try {
-      const [branchRes, catRes] = await Promise.all([
-        enhancedAPI.branches.list(),
-        api.get('/api/machines/categories/'),
-      ]);
+      const branchRes = await enhancedAPI.branches.list();
       setBranches(asList(branchRes.data));
-      setCategories(asList(catRes.data));
     } catch (err) {
       setError(formatApiError(err, 'Error loading properties'));
     }
@@ -110,11 +106,12 @@ function Machines() {
 
   const openForm = (machine = null) => {
     setCurrentMachine(machine);
+    setInvoiceFile(null);
+    setExistingInvoiceUrl(machine?.invoice_document || null);
     if (machine) {
       setForm({
         name: machine.name || '',
         branch: machine.branch != null ? String(machine.branch) : '',
-        category: machine.category != null ? String(machine.category) : '',
         location: machine.location || '',
         brand: machine.brand || '',
         model_number: machine.model_number || '',
@@ -127,6 +124,7 @@ function Machines() {
         notes: machine.notes || '',
       });
     } else {
+      setExistingInvoiceUrl(null);
       const defaultBranch = branches.length === 1 ? String(branches[0].id) : '';
       setForm({ ...emptyForm, branch: defaultBranch });
     }
@@ -136,6 +134,34 @@ function Machines() {
   const handleChange = (e) => {
     const { name, value } = e.target;
     setForm((prev) => ({ ...prev, [name]: value }));
+  };
+
+  const handleInvoiceFileChange = (e) => {
+    const file = e.target.files?.[0] ?? null;
+    setInvoiceFile(file);
+  };
+
+  const appendPayloadFields = (body) => {
+    body.append('name', form.name.trim());
+    body.append('branch', String(Number(form.branch)));
+    body.append('location', form.location.trim());
+    body.append('brand', form.brand.trim());
+    body.append('model_number', form.model_number.trim());
+    if (form.serial_number.trim()) {
+      body.append('serial_number', form.serial_number.trim());
+    } else {
+      body.append('serial_number', '');
+    }
+    body.append('status', form.status);
+    body.append('condition', form.condition);
+    body.append('notes', form.notes.trim());
+    if (currentMachine?.category != null) {
+      body.append('category', String(currentMachine.category));
+    }
+    if (form.purchase_date) body.append('purchase_date', form.purchase_date);
+    if (form.purchase_price !== '') body.append('purchase_price', form.purchase_price);
+    if (form.warranty_end_date) body.append('warranty_end_date', form.warranty_end_date);
+    if (invoiceFile) body.append('invoice_document', invoiceFile);
   };
 
   const handleSaveMachine = async () => {
@@ -155,20 +181,25 @@ function Machines() {
       status: form.status,
       condition: form.condition,
       notes: form.notes.trim(),
+      category: currentMachine?.category ?? null,
+      purchase_date: form.purchase_date || null,
+      purchase_price: form.purchase_price !== '' ? form.purchase_price : null,
+      warranty_end_date: form.warranty_end_date || null,
     };
-
-    if (form.category) payload.category = Number(form.category);
-    else payload.category = null;
-    if (form.purchase_date) payload.purchase_date = form.purchase_date;
-    else payload.purchase_date = null;
-    if (form.purchase_price !== '') payload.purchase_price = form.purchase_price;
-    else payload.purchase_price = null;
-    if (form.warranty_end_date) payload.warranty_end_date = form.warranty_end_date;
-    else payload.warranty_end_date = null;
 
     setSaving(true);
     try {
-      if (currentMachine?.id) {
+      if (invoiceFile) {
+        const multipart = new FormData();
+        appendPayloadFields(multipart);
+        if (currentMachine?.id) {
+          await api.put(`/api/machines/machines/${currentMachine.id}/`, multipart);
+          setSuccess('Machine updated successfully');
+        } else {
+          await api.post('/api/machines/machines/', multipart);
+          setSuccess('Machine added successfully');
+        }
+      } else if (currentMachine?.id) {
         await api.put(`/api/machines/machines/${currentMachine.id}/`, payload);
         setSuccess('Machine updated successfully');
       } else {
@@ -277,7 +308,6 @@ function Machines() {
             <TableHead>
               <TableRow>
                 <TableCell>Name</TableCell>
-                <TableCell>Category</TableCell>
                 <TableCell>Property</TableCell>
                 <TableCell>Location</TableCell>
                 <TableCell>Serial Number</TableCell>
@@ -291,7 +321,6 @@ function Machines() {
               {machines.map((machine) => (
                 <TableRow key={machine.id}>
                   <TableCell>{machine.name}</TableCell>
-                  <TableCell>{machine.category_name || '—'}</TableCell>
                   <TableCell>{machine.branch_name}</TableCell>
                   <TableCell>{machine.location || '—'}</TableCell>
                   <TableCell>{machine.serial_number || '—'}</TableCell>
@@ -323,7 +352,7 @@ function Machines() {
               ))}
               {machines.length === 0 && (
                 <TableRow>
-                  <TableCell colSpan={9} align="center">
+                  <TableCell colSpan={8} align="center">
                     No machines yet. Click Add Machine to create one.
                   </TableCell>
                 </TableRow>
@@ -396,7 +425,7 @@ function Machines() {
                 required
               />
             </Grid>
-            <Grid item xs={12} sm={6}>
+            <Grid item xs={12}>
               <TextField
                 select
                 name="branch"
@@ -408,21 +437,6 @@ function Machines() {
               >
                 {branches.map((b) => (
                   <MenuItem key={b.id} value={String(b.id)}>{b.name}</MenuItem>
-                ))}
-              </TextField>
-            </Grid>
-            <Grid item xs={12} sm={6}>
-              <TextField
-                select
-                name="category"
-                label="Category"
-                value={form.category}
-                onChange={handleChange}
-                fullWidth
-              >
-                <MenuItem value="">None</MenuItem>
-                {categories.map((c) => (
-                  <MenuItem key={c.id} value={String(c.id)}>{c.name}</MenuItem>
                 ))}
               </TextField>
             </Grid>
@@ -494,6 +508,28 @@ function Machines() {
                 onChange={handleChange}
                 fullWidth
               />
+            </Grid>
+            <Grid item xs={12}>
+              <Typography variant="subtitle2" color="text.secondary" gutterBottom>
+                Invoice document
+              </Typography>
+              <Button variant="outlined" component="label" disabled={saving}>
+                {invoiceFile ? invoiceFile.name : 'Choose file'}
+                <input
+                  type="file"
+                  hidden
+                  accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/*"
+                  onChange={handleInvoiceFileChange}
+                />
+              </Button>
+              {existingInvoiceUrl && !invoiceFile && (
+                <Typography variant="body2" sx={{ mt: 1 }}>
+                  Current file:{' '}
+                  <a href={existingInvoiceUrl} target="_blank" rel="noopener noreferrer">
+                    View invoice
+                  </a>
+                </Typography>
+              )}
             </Grid>
             <Grid item xs={12} sm={6}>
               <TextField

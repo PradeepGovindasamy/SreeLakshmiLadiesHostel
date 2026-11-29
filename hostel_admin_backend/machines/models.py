@@ -53,6 +53,7 @@ class Machine(models.Model):
     # Purchase Details
     purchase_date = models.DateField(null=True, blank=True)
     purchase_price = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
+    invoice_document = models.FileField(upload_to='machine_invoices/', null=True, blank=True)
     vendor = models.CharField(max_length=200, blank=True)
     
     # Warranty Information
