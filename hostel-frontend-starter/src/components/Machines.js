@@ -1,94 +1,219 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   Box, Container, Paper, Typography, Button, Table, TableBody, TableCell,
   TableContainer, TableHead, TableRow, Dialog, DialogTitle, DialogContent,
-  DialogActions, TextField, IconButton, Chip, Alert, Grid, Card, CardContent
+  DialogActions, TextField, IconButton, Chip, Alert, Grid, Card, CardContent,
+  MenuItem, CircularProgress,
 } from '@mui/material';
 import { Add, Edit, Delete, Build, Assessment } from '@mui/icons-material';
-import api from '../api';
+import api, { enhancedAPI } from '../api';
+
+const asList = (data) => (Array.isArray(data) ? data : data?.results ?? []);
+
+const emptyForm = {
+  name: '',
+  branch: '',
+  category: '',
+  location: '',
+  brand: '',
+  model_number: '',
+  serial_number: '',
+  status: 'operational',
+  condition: 'good',
+  purchase_date: '',
+  purchase_price: '',
+  warranty_end_date: '',
+  notes: '',
+};
+
+const STATUS_OPTIONS = [
+  { value: 'operational', label: 'Operational' },
+  { value: 'under_maintenance', label: 'Under Maintenance' },
+  { value: 'out_of_order', label: 'Out of Order' },
+  { value: 'retired', label: 'Retired' },
+];
+
+const CONDITION_OPTIONS = [
+  { value: 'excellent', label: 'Excellent' },
+  { value: 'good', label: 'Good' },
+  { value: 'fair', label: 'Fair' },
+  { value: 'poor', label: 'Poor' },
+];
+
+function formatApiError(err, fallback) {
+  const data = err.response?.data;
+  if (!data) return fallback;
+  if (typeof data === 'string') return data;
+  if (data.detail) return data.detail;
+  if (data.message) return data.message;
+  return Object.entries(data)
+    .map(([key, val]) => `${key}: ${Array.isArray(val) ? val.join(', ') : val}`)
+    .join(' ');
+}
 
 function Machines() {
   const [machines, setMachines] = useState([]);
+  const [branches, setBranches] = useState([]);
+  const [categories, setCategories] = useState([]);
   const [maintenanceRecords, setMaintenanceRecords] = useState([]);
   const [openDialog, setOpenDialog] = useState(false);
-  const [openMaintenanceDialog, setOpenMaintenanceDialog] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [currentMachine, setCurrentMachine] = useState(null);
-  const [currentMaintenance, setCurrentMaintenance] = useState(null);
+  const [form, setForm] = useState(emptyForm);
   const [error, setError] = useState(null);
   const [success, setSuccess] = useState(null);
   const [stats, setStats] = useState({ total: 0, active: 0, maintenance: 0, outOfService: 0 });
 
-  useEffect(() => {
-    fetchMachines();
-    fetchMaintenanceRecords();
-  }, []);
-
-  const fetchMachines = async () => {
+  const fetchMachines = useCallback(async () => {
     try {
       const response = await api.get('/api/machines/machines/');
-      setMachines(response.data);
-      
-      // Calculate stats
-      const total = response.data.length;
-      const active = response.data.filter(m => m.status === 'active').length;
-      const maintenance = response.data.filter(m => m.status === 'maintenance').length;
-      const outOfService = response.data.filter(m => m.status === 'out_of_service').length;
-      setStats({ total, active, maintenance, outOfService });
+      const data = asList(response.data);
+      setMachines(data);
+      setStats({
+        total: data.length,
+        active: data.filter((m) => m.status === 'operational').length,
+        maintenance: data.filter((m) => m.status === 'under_maintenance').length,
+        outOfService: data.filter((m) => m.status === 'out_of_order').length,
+      });
     } catch (err) {
-      setError(err.response?.data?.message || 'Error fetching machines');
+      setError(formatApiError(err, 'Error fetching machines'));
     }
-  };
+  }, []);
 
-  const fetchMaintenanceRecords = async () => {
+  const fetchLookups = useCallback(async () => {
+    try {
+      const [branchRes, catRes] = await Promise.all([
+        enhancedAPI.branches.list(),
+        api.get('/api/machines/categories/'),
+      ]);
+      setBranches(asList(branchRes.data));
+      setCategories(asList(catRes.data));
+    } catch (err) {
+      setError(formatApiError(err, 'Error loading properties'));
+    }
+  }, []);
+
+  const fetchMaintenanceRecords = useCallback(async () => {
     try {
       const response = await api.get('/api/machines/maintenance/');
-      setMaintenanceRecords(response.data);
+      setMaintenanceRecords(asList(response.data));
     } catch (err) {
-      setError(err.response?.data?.message || 'Error fetching maintenance records');
+      setError(formatApiError(err, 'Error fetching maintenance records'));
     }
-  };
+  }, []);
 
-  const handleAddMachine = () => {
-    setCurrentMachine(null);
-    setOpenDialog(true);
-  };
+  useEffect(() => {
+    fetchLookups();
+    fetchMachines();
+    fetchMaintenanceRecords();
+  }, [fetchLookups, fetchMachines, fetchMaintenanceRecords]);
 
-  const handleEditMachine = (machine) => {
+  const openForm = (machine = null) => {
     setCurrentMachine(machine);
+    if (machine) {
+      setForm({
+        name: machine.name || '',
+        branch: machine.branch != null ? String(machine.branch) : '',
+        category: machine.category != null ? String(machine.category) : '',
+        location: machine.location || '',
+        brand: machine.brand || '',
+        model_number: machine.model_number || '',
+        serial_number: machine.serial_number || '',
+        status: machine.status || 'operational',
+        condition: machine.condition || 'good',
+        purchase_date: machine.purchase_date || '',
+        purchase_price: machine.purchase_price != null ? String(machine.purchase_price) : '',
+        warranty_end_date: machine.warranty_end_date || '',
+        notes: machine.notes || '',
+      });
+    } else {
+      const defaultBranch = branches.length === 1 ? String(branches[0].id) : '';
+      setForm({ ...emptyForm, branch: defaultBranch });
+    }
     setOpenDialog(true);
+  };
+
+  const handleChange = (e) => {
+    const { name, value } = e.target;
+    setForm((prev) => ({ ...prev, [name]: value }));
+  };
+
+  const handleSaveMachine = async () => {
+    if (!form.name.trim() || !form.branch || !form.location.trim()) {
+      setError('Name, property, and location are required.');
+      setSuccess(null);
+      return;
+    }
+
+    const payload = {
+      name: form.name.trim(),
+      branch: Number(form.branch),
+      location: form.location.trim(),
+      brand: form.brand.trim(),
+      model_number: form.model_number.trim(),
+      serial_number: form.serial_number.trim() || null,
+      status: form.status,
+      condition: form.condition,
+      notes: form.notes.trim(),
+    };
+
+    if (form.category) payload.category = Number(form.category);
+    else payload.category = null;
+    if (form.purchase_date) payload.purchase_date = form.purchase_date;
+    else payload.purchase_date = null;
+    if (form.purchase_price !== '') payload.purchase_price = form.purchase_price;
+    else payload.purchase_price = null;
+    if (form.warranty_end_date) payload.warranty_end_date = form.warranty_end_date;
+    else payload.warranty_end_date = null;
+
+    setSaving(true);
+    try {
+      if (currentMachine?.id) {
+        await api.put(`/api/machines/machines/${currentMachine.id}/`, payload);
+        setSuccess('Machine updated successfully');
+      } else {
+        await api.post('/api/machines/machines/', payload);
+        setSuccess('Machine added successfully');
+      }
+      setError(null);
+      setOpenDialog(false);
+      fetchMachines();
+    } catch (err) {
+      setSuccess(null);
+      setError(formatApiError(err, 'Error saving machine'));
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleDeleteMachine = async (id) => {
     if (!window.confirm('Are you sure you want to delete this machine?')) return;
-    
+
     try {
       await api.delete(`/api/machines/machines/${id}/`);
       setSuccess('Machine deleted successfully');
+      setError(null);
       fetchMachines();
     } catch (err) {
-      setError(err.response?.data?.message || 'Error deleting machine');
+      setError(formatApiError(err, 'Error deleting machine'));
     }
   };
 
-  const handleAddMaintenance = (machine) => {
-    setCurrentMachine(machine);
-    setCurrentMaintenance(null);
-    setOpenMaintenanceDialog(true);
-  };
-
   const getStatusColor = (status) => {
-    switch(status) {
-      case 'active': return 'success';
-      case 'maintenance': return 'warning';
-      case 'out_of_service': return 'error';
+    switch (status) {
+      case 'operational': return 'success';
+      case 'under_maintenance': return 'warning';
+      case 'out_of_order': return 'error';
+      case 'retired': return 'default';
       default: return 'default';
     }
   };
 
   const getMaintenanceTypeColor = (type) => {
-    switch(type) {
-      case 'preventive': return 'info';
-      case 'corrective': return 'warning';
+    switch (type) {
+      case 'routine':
+      case 'inspection': return 'info';
+      case 'repair': return 'warning';
       case 'emergency': return 'error';
       default: return 'default';
     }
@@ -96,7 +221,6 @@ function Machines() {
 
   return (
     <Container maxWidth="xl" sx={{ mt: 4, mb: 4 }}>
-      {/* Stats Cards */}
       <Grid container spacing={3} sx={{ mb: 3 }}>
         <Grid item xs={12} sm={6} md={3}>
           <Card>
@@ -109,7 +233,7 @@ function Machines() {
         <Grid item xs={12} sm={6} md={3}>
           <Card>
             <CardContent>
-              <Typography color="textSecondary" gutterBottom>Active</Typography>
+              <Typography color="textSecondary" gutterBottom>Operational</Typography>
               <Typography variant="h4" color="success.main">{stats.active}</Typography>
             </CardContent>
           </Card>
@@ -125,7 +249,7 @@ function Machines() {
         <Grid item xs={12} sm={6} md={3}>
           <Card>
             <CardContent>
-              <Typography color="textSecondary" gutterBottom>Out of Service</Typography>
+              <Typography color="textSecondary" gutterBottom>Out of Order</Typography>
               <Typography variant="h4" color="error.main">{stats.outOfService}</Typography>
             </CardContent>
           </Card>
@@ -139,22 +263,23 @@ function Machines() {
             variant="contained"
             color="primary"
             startIcon={<Add />}
-            onClick={handleAddMachine}
+            onClick={() => openForm(null)}
           >
             Add Machine
           </Button>
         </Box>
 
-        {error && <Alert severity="error" sx={{ mb: 2 }}>{error}</Alert>}
-        {success && <Alert severity="success" sx={{ mb: 2 }}>{success}</Alert>}
+        {error && <Alert severity="error" sx={{ mb: 2 }} onClose={() => setError(null)}>{error}</Alert>}
+        {success && <Alert severity="success" sx={{ mb: 2 }} onClose={() => setSuccess(null)}>{success}</Alert>}
 
         <TableContainer>
           <Table>
             <TableHead>
               <TableRow>
                 <TableCell>Name</TableCell>
-                <TableCell>Type</TableCell>
-                <TableCell>Branch</TableCell>
+                <TableCell>Category</TableCell>
+                <TableCell>Property</TableCell>
+                <TableCell>Location</TableCell>
                 <TableCell>Serial Number</TableCell>
                 <TableCell>Status</TableCell>
                 <TableCell>Purchase Date</TableCell>
@@ -166,12 +291,13 @@ function Machines() {
               {machines.map((machine) => (
                 <TableRow key={machine.id}>
                   <TableCell>{machine.name}</TableCell>
-                  <TableCell>{machine.machine_type}</TableCell>
+                  <TableCell>{machine.category_name || '—'}</TableCell>
                   <TableCell>{machine.branch_name}</TableCell>
-                  <TableCell>{machine.serial_number}</TableCell>
+                  <TableCell>{machine.location || '—'}</TableCell>
+                  <TableCell>{machine.serial_number || '—'}</TableCell>
                   <TableCell>
-                    <Chip 
-                      label={machine.status.replace('_', ' ').toUpperCase()} 
+                    <Chip
+                      label={machine.status_display || (machine.status || '').replace(/_/g, ' ')}
                       color={getStatusColor(machine.status)}
                       size="small"
                     />
@@ -180,13 +306,13 @@ function Machines() {
                     {machine.purchase_date ? new Date(machine.purchase_date).toLocaleDateString() : 'N/A'}
                   </TableCell>
                   <TableCell>
-                    {machine.warranty_expiry_date ? new Date(machine.warranty_expiry_date).toLocaleDateString() : 'N/A'}
+                    {machine.warranty_end_date ? new Date(machine.warranty_end_date).toLocaleDateString() : 'N/A'}
                   </TableCell>
                   <TableCell>
-                    <IconButton onClick={() => handleEditMachine(machine)} size="small">
+                    <IconButton onClick={() => openForm(machine)} size="small">
                       <Edit />
                     </IconButton>
-                    <IconButton onClick={() => handleAddMaintenance(machine)} size="small" color="primary">
+                    <IconButton size="small" color="primary" disabled title="Maintenance logging coming soon">
                       <Build />
                     </IconButton>
                     <IconButton onClick={() => handleDeleteMachine(machine.id)} size="small" color="error">
@@ -195,12 +321,18 @@ function Machines() {
                   </TableCell>
                 </TableRow>
               ))}
+              {machines.length === 0 && (
+                <TableRow>
+                  <TableCell colSpan={9} align="center">
+                    No machines yet. Click Add Machine to create one.
+                  </TableCell>
+                </TableRow>
+              )}
             </TableBody>
           </Table>
         </TableContainer>
       </Paper>
 
-      {/* Maintenance Records */}
       <Paper sx={{ p: 3 }}>
         <Box display="flex" alignItems="center" mb={3}>
           <Assessment sx={{ mr: 1 }} />
@@ -216,7 +348,7 @@ function Machines() {
                 <TableCell>Date</TableCell>
                 <TableCell>Description</TableCell>
                 <TableCell>Cost</TableCell>
-                <TableCell>Performed By</TableCell>
+                <TableCell>Technician</TableCell>
               </TableRow>
             </TableHead>
             <TableBody>
@@ -224,22 +356,176 @@ function Machines() {
                 <TableRow key={record.id}>
                   <TableCell>{record.machine_name}</TableCell>
                   <TableCell>
-                    <Chip 
-                      label={record.maintenance_type} 
+                    <Chip
+                      label={record.maintenance_type_display || record.maintenance_type}
                       color={getMaintenanceTypeColor(record.maintenance_type)}
                       size="small"
                     />
                   </TableCell>
-                  <TableCell>{new Date(record.maintenance_date).toLocaleDateString()}</TableCell>
+                  <TableCell>
+                    {record.scheduled_date
+                      ? new Date(record.scheduled_date).toLocaleDateString()
+                      : 'N/A'}
+                  </TableCell>
                   <TableCell>{record.description}</TableCell>
                   <TableCell>₹{record.cost}</TableCell>
-                  <TableCell>{record.performed_by}</TableCell>
+                  <TableCell>{record.technician_name || '—'}</TableCell>
                 </TableRow>
               ))}
+              {maintenanceRecords.length === 0 && (
+                <TableRow>
+                  <TableCell colSpan={6} align="center">No maintenance records yet.</TableCell>
+                </TableRow>
+              )}
             </TableBody>
           </Table>
         </TableContainer>
       </Paper>
+
+      <Dialog open={openDialog} onClose={() => !saving && setOpenDialog(false)} maxWidth="sm" fullWidth>
+        <DialogTitle>{currentMachine ? 'Edit Machine' : 'Add Machine'}</DialogTitle>
+        <DialogContent>
+          <Grid container spacing={2} sx={{ mt: 0.5 }}>
+            <Grid item xs={12}>
+              <TextField
+                name="name"
+                label="Name"
+                value={form.name}
+                onChange={handleChange}
+                fullWidth
+                required
+              />
+            </Grid>
+            <Grid item xs={12} sm={6}>
+              <TextField
+                select
+                name="branch"
+                label="Property"
+                value={form.branch}
+                onChange={handleChange}
+                fullWidth
+                required
+              >
+                {branches.map((b) => (
+                  <MenuItem key={b.id} value={String(b.id)}>{b.name}</MenuItem>
+                ))}
+              </TextField>
+            </Grid>
+            <Grid item xs={12} sm={6}>
+              <TextField
+                select
+                name="category"
+                label="Category"
+                value={form.category}
+                onChange={handleChange}
+                fullWidth
+              >
+                <MenuItem value="">None</MenuItem>
+                {categories.map((c) => (
+                  <MenuItem key={c.id} value={String(c.id)}>{c.name}</MenuItem>
+                ))}
+              </TextField>
+            </Grid>
+            <Grid item xs={12}>
+              <TextField
+                name="location"
+                label="Location"
+                placeholder="Room / floor / area"
+                value={form.location}
+                onChange={handleChange}
+                fullWidth
+                required
+              />
+            </Grid>
+            <Grid item xs={12} sm={6}>
+              <TextField name="brand" label="Brand" value={form.brand} onChange={handleChange} fullWidth />
+            </Grid>
+            <Grid item xs={12} sm={6}>
+              <TextField name="model_number" label="Model number" value={form.model_number} onChange={handleChange} fullWidth />
+            </Grid>
+            <Grid item xs={12} sm={6}>
+              <TextField name="serial_number" label="Serial number" value={form.serial_number} onChange={handleChange} fullWidth />
+            </Grid>
+            <Grid item xs={12} sm={6}>
+              <TextField
+                select
+                name="status"
+                label="Status"
+                value={form.status}
+                onChange={handleChange}
+                fullWidth
+              >
+                {STATUS_OPTIONS.map((opt) => (
+                  <MenuItem key={opt.value} value={opt.value}>{opt.label}</MenuItem>
+                ))}
+              </TextField>
+            </Grid>
+            <Grid item xs={12} sm={6}>
+              <TextField
+                select
+                name="condition"
+                label="Condition"
+                value={form.condition}
+                onChange={handleChange}
+                fullWidth
+              >
+                {CONDITION_OPTIONS.map((opt) => (
+                  <MenuItem key={opt.value} value={opt.value}>{opt.label}</MenuItem>
+                ))}
+              </TextField>
+            </Grid>
+            <Grid item xs={12} sm={6}>
+              <TextField
+                name="purchase_date"
+                label="Purchase date"
+                type="date"
+                value={form.purchase_date}
+                onChange={handleChange}
+                fullWidth
+                InputLabelProps={{ shrink: true }}
+              />
+            </Grid>
+            <Grid item xs={12} sm={6}>
+              <TextField
+                name="purchase_price"
+                label="Purchase price"
+                type="number"
+                value={form.purchase_price}
+                onChange={handleChange}
+                fullWidth
+              />
+            </Grid>
+            <Grid item xs={12} sm={6}>
+              <TextField
+                name="warranty_end_date"
+                label="Warranty expiry"
+                type="date"
+                value={form.warranty_end_date}
+                onChange={handleChange}
+                fullWidth
+                InputLabelProps={{ shrink: true }}
+              />
+            </Grid>
+            <Grid item xs={12}>
+              <TextField
+                name="notes"
+                label="Notes"
+                value={form.notes}
+                onChange={handleChange}
+                fullWidth
+                multiline
+                minRows={2}
+              />
+            </Grid>
+          </Grid>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setOpenDialog(false)} disabled={saving}>Cancel</Button>
+          <Button variant="contained" onClick={handleSaveMachine} disabled={saving}>
+            {saving ? <CircularProgress size={20} /> : (currentMachine ? 'Save' : 'Add')}
+          </Button>
+        </DialogActions>
+      </Dialog>
     </Container>
   );
 }

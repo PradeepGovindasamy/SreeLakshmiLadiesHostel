@@ -30,6 +30,10 @@ class MachineViewSet(viewsets.ModelViewSet):
     ordering_fields = ['name', 'purchase_date', 'next_service_date', 'created_at']
     ordering = ['-created_at']
 
+    def perform_create(self, serializer):
+        user = self.request.user if self.request.user.is_authenticated else None
+        serializer.save(created_by=user)
+
 
 class MaintenanceRecordViewSet(viewsets.ModelViewSet):
     """

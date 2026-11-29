@@ -272,6 +272,20 @@ export const enhancedAPI = {
   },
 };
 
+export const machinesAPI = {
+  list: (params = {}) => api.get('/api/machines/machines/', { params }),
+  get: (id) => api.get(`/api/machines/machines/${id}/`),
+  create: (data) => api.post('/api/machines/machines/', data),
+  update: (id, data) => api.put(`/api/machines/machines/${id}/`, data),
+  delete: (id) => api.delete(`/api/machines/machines/${id}/`),
+  categories: {
+    list: () => api.get('/api/machines/categories/'),
+  },
+  maintenance: {
+    list: (params = {}) => api.get('/api/machines/maintenance/', { params }),
+  },
+};
+
 export const groceriesAPI = {
   categories: {
     list: () => api.get('/api/groceries/categories/'),

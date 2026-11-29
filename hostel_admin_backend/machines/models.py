@@ -45,7 +45,7 @@ class Machine(models.Model):
     # Details
     brand = models.CharField(max_length=100, blank=True)
     model_number = models.CharField(max_length=100, blank=True)
-    serial_number = models.CharField(max_length=100, blank=True, unique=True)
+    serial_number = models.CharField(max_length=100, blank=True, null=True, unique=True)
     
     # Location
     location = models.CharField(max_length=200, help_text="Room/Floor/Area where machine is located")

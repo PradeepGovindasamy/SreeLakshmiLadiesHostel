@@ -24,7 +24,12 @@ class MachineSerializer(serializers.ModelSerializer):
     class Meta:
         model = Machine
         fields = '__all__'
-        read_only_fields = ['created_at', 'updated_at']
+        read_only_fields = ['created_at', 'updated_at', 'created_by']
+
+    def validate_serial_number(self, value):
+        if value in ('', None):
+            return None
+        return value
 
 
 class MaintenanceRecordSerializer(serializers.ModelSerializer):
