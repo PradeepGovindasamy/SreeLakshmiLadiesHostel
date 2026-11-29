@@ -26,6 +26,18 @@ class MachineSerializer(serializers.ModelSerializer):
         fields = '__all__'
         read_only_fields = ['created_at', 'updated_at', 'created_by']
 
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if instance.invoice_document:
+            request = self.context.get('request')
+            if request:
+                data['invoice_document_url'] = request.build_absolute_uri(instance.invoice_document.url)
+            else:
+                data['invoice_document_url'] = instance.invoice_document.url
+        else:
+            data['invoice_document_url'] = None
+        return data
+
     def validate_serial_number(self, value):
         if value in ('', None):
             return None

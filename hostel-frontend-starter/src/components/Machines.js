@@ -5,10 +5,14 @@ import {
   DialogActions, TextField, IconButton, Chip, Alert, Grid, Card, CardContent,
   MenuItem, CircularProgress,
 } from '@mui/material';
-import { Add, Edit, Delete, Build, Assessment } from '@mui/icons-material';
+import { Add, Edit, Delete, Build, Assessment, Description, Download } from '@mui/icons-material';
 import api, { enhancedAPI } from '../api';
+import { resolveMediaUrl } from '../utils/mediaUrl';
 
 const asList = (data) => (Array.isArray(data) ? data : data?.results ?? []);
+
+const machineHasInvoice = (machine) =>
+  Boolean(machine?.invoice_document || machine?.invoice_document_url);
 
 const emptyForm = {
   name: '',
@@ -54,7 +58,8 @@ function Machines() {
   const [machines, setMachines] = useState([]);
   const [branches, setBranches] = useState([]);
   const [invoiceFile, setInvoiceFile] = useState(null);
-  const [existingInvoiceUrl, setExistingInvoiceUrl] = useState(null);
+  const [hasExistingInvoice, setHasExistingInvoice] = useState(false);
+  const [invoiceLoadingId, setInvoiceLoadingId] = useState(null);
   const [maintenanceRecords, setMaintenanceRecords] = useState([]);
   const [openDialog, setOpenDialog] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -107,7 +112,7 @@ function Machines() {
   const openForm = (machine = null) => {
     setCurrentMachine(machine);
     setInvoiceFile(null);
-    setExistingInvoiceUrl(machine?.invoice_document || null);
+    setHasExistingInvoice(machineHasInvoice(machine));
     if (machine) {
       setForm({
         name: machine.name || '',
@@ -124,7 +129,7 @@ function Machines() {
         notes: machine.notes || '',
       });
     } else {
-      setExistingInvoiceUrl(null);
+      setHasExistingInvoice(false);
       const defaultBranch = branches.length === 1 ? String(branches[0].id) : '';
       setForm({ ...emptyForm, branch: defaultBranch });
     }
@@ -139,6 +144,44 @@ function Machines() {
   const handleInvoiceFileChange = (e) => {
     const file = e.target.files?.[0] ?? null;
     setInvoiceFile(file);
+  };
+
+  const openMachineInvoice = async (machine, { download = false } = {}) => {
+    if (!machine?.id || !machineHasInvoice(machine)) {
+      setError('No invoice on file for this machine.');
+      setSuccess(null);
+      return;
+    }
+    setInvoiceLoadingId(machine.id);
+    try {
+      const res = await api.get(`/api/machines/machines/${machine.id}/invoice-document/`, {
+        responseType: 'blob',
+        params: download ? { download: '1' } : {},
+      });
+      const contentType = res.headers['content-type'] || 'application/octet-stream';
+      const blob = new Blob([res.data], { type: contentType });
+      const objectUrl = window.URL.createObjectURL(blob);
+      if (download) {
+        const link = document.createElement('a');
+        link.href = objectUrl;
+        const ext = contentType.includes('pdf') ? 'pdf' : contentType.includes('png') ? 'png' : 'jpg';
+        link.download = `machine-${machine.id}-invoice.${ext}`;
+        link.click();
+      } else {
+        window.open(objectUrl, '_blank', 'noopener,noreferrer');
+      }
+      setTimeout(() => window.URL.revokeObjectURL(objectUrl), 60_000);
+    } catch (err) {
+      setSuccess(null);
+      const relative = machine.invoice_document_url || resolveMediaUrl(machine.invoice_document);
+      if (relative) {
+        window.open(relative, '_blank', 'noopener,noreferrer');
+      } else {
+        setError(formatApiError(err, 'Could not open invoice'));
+      }
+    } finally {
+      setInvoiceLoadingId(null);
+    }
   };
 
   const appendPayloadFields = (body) => {
@@ -193,7 +236,7 @@ function Machines() {
         const multipart = new FormData();
         appendPayloadFields(multipart);
         if (currentMachine?.id) {
-          await api.put(`/api/machines/machines/${currentMachine.id}/`, multipart);
+          await api.patch(`/api/machines/machines/${currentMachine.id}/`, multipart);
           setSuccess('Machine updated successfully');
         } else {
           await api.post('/api/machines/machines/', multipart);
@@ -314,6 +357,7 @@ function Machines() {
                 <TableCell>Status</TableCell>
                 <TableCell>Purchase Date</TableCell>
                 <TableCell>Warranty Expiry</TableCell>
+                <TableCell>Invoice</TableCell>
                 <TableCell>Actions</TableCell>
               </TableRow>
             </TableHead>
@@ -338,6 +382,31 @@ function Machines() {
                     {machine.warranty_end_date ? new Date(machine.warranty_end_date).toLocaleDateString() : 'N/A'}
                   </TableCell>
                   <TableCell>
+                    {machineHasInvoice(machine) ? (
+                      <>
+                        <IconButton
+                          size="small"
+                          color="primary"
+                          title="View invoice"
+                          disabled={invoiceLoadingId === machine.id}
+                          onClick={() => openMachineInvoice(machine)}
+                        >
+                          <Description fontSize="small" />
+                        </IconButton>
+                        <IconButton
+                          size="small"
+                          title="Download invoice"
+                          disabled={invoiceLoadingId === machine.id}
+                          onClick={() => openMachineInvoice(machine, { download: true })}
+                        >
+                          <Download fontSize="small" />
+                        </IconButton>
+                      </>
+                    ) : (
+                      '—'
+                    )}
+                  </TableCell>
+                  <TableCell>
                     <IconButton onClick={() => openForm(machine)} size="small">
                       <Edit />
                     </IconButton>
@@ -352,7 +421,7 @@ function Machines() {
               ))}
               {machines.length === 0 && (
                 <TableRow>
-                  <TableCell colSpan={8} align="center">
+                  <TableCell colSpan={9} align="center">
                     No machines yet. Click Add Machine to create one.
                   </TableCell>
                 </TableRow>
@@ -522,13 +591,25 @@ function Machines() {
                   onChange={handleInvoiceFileChange}
                 />
               </Button>
-              {existingInvoiceUrl && !invoiceFile && (
-                <Typography variant="body2" sx={{ mt: 1 }}>
-                  Current file:{' '}
-                  <a href={existingInvoiceUrl} target="_blank" rel="noopener noreferrer">
-                    View invoice
-                  </a>
-                </Typography>
+              {hasExistingInvoice && !invoiceFile && currentMachine && (
+                <Box sx={{ mt: 1, display: 'flex', gap: 1, flexWrap: 'wrap' }}>
+                  <Button
+                    size="small"
+                    variant="text"
+                    startIcon={<Description />}
+                    onClick={() => openMachineInvoice(currentMachine)}
+                  >
+                    View
+                  </Button>
+                  <Button
+                    size="small"
+                    variant="text"
+                    startIcon={<Download />}
+                    onClick={() => openMachineInvoice(currentMachine, { download: true })}
+                  >
+                    Download
+                  </Button>
+                </Box>
               )}
             </Grid>
             <Grid item xs={12} sm={6}>

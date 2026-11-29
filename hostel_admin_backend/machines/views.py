@@ -1,4 +1,9 @@
-from rest_framework import viewsets, filters
+import mimetypes
+
+from django.http import FileResponse
+from rest_framework import viewsets, filters, status
+from rest_framework.decorators import action
+from rest_framework.response import Response
 from django_filters.rest_framework import DjangoFilterBackend
 from .models import MachineCategory, Machine, MaintenanceRecord, MachineIssue, MachineUsageLog
 from .serializers import (
@@ -33,6 +38,26 @@ class MachineViewSet(viewsets.ModelViewSet):
     def perform_create(self, serializer):
         user = self.request.user if self.request.user.is_authenticated else None
         serializer.save(created_by=user)
+
+    @action(detail=True, methods=['get'], url_path='invoice-document')
+    def invoice_document(self, request, pk=None):
+        """Stream purchase invoice with auth (JWT) so the SPA can view/download it."""
+        machine = self.get_object()
+        if not machine.invoice_document:
+            return Response({'detail': 'No invoice on file for this machine.'}, status=status.HTTP_404_NOT_FOUND)
+
+        filename = machine.invoice_document.name.rsplit('/', 1)[-1]
+        content_type, _ = mimetypes.guess_type(filename)
+        if not content_type:
+            content_type = 'application/octet-stream'
+
+        as_attachment = request.query_params.get('download', '').lower() in ('1', 'true', 'yes')
+        return FileResponse(
+            machine.invoice_document.open('rb'),
+            as_attachment=as_attachment,
+            filename=filename,
+            content_type=content_type,
+        )
 
 
 class MaintenanceRecordViewSet(viewsets.ModelViewSet):
