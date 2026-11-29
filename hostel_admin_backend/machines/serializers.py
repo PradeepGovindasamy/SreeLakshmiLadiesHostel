@@ -28,12 +28,15 @@ class MachineSerializer(serializers.ModelSerializer):
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
+        # Never expose direct /media/ URLs — downloads go through the authenticated API action.
+        data['invoice_document'] = None
         if instance.invoice_document:
             request = self.context.get('request')
             if request:
-                data['invoice_document_url'] = request.build_absolute_uri(instance.invoice_document.url)
+                path = f'/api/machines/machines/{instance.pk}/invoice-document/'
+                data['invoice_document_url'] = request.build_absolute_uri(path)
             else:
-                data['invoice_document_url'] = instance.invoice_document.url
+                data['invoice_document_url'] = None
         else:
             data['invoice_document_url'] = None
         return data
